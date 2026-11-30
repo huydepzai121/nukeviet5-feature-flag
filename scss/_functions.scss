@@ -1,0 +1,9 @@
+@use "sass:color";
+
+@function tint($color, $weight) {
+  @return color.mix(white, $color, $weight);
+}
+
+@function shade($color, $weight) {
+  @return color.mix(black, $color, $weight);
+}

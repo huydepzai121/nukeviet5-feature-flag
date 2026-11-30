@@ -1,0 +1,58 @@
+/**
+ * NukeViet Content Management System
+ * @version 5.x
+ * @author VINADES.,JSC <contact@vinades.vn>
+ * @copyright (C) 2009-2026 VINADES.,JSC. All rights reserved
+ * @license GNU/GPL version 2 or any later version
+ * @see https://github.com/nukeviet The NukeViet CMS GitHub project
+ */
+
+// Define variable
+@import "../functions";
+@import "variables";
+@import "variables-dark";
+@import "../../node_modules/bootstrap/scss/functions";
+@import "../../node_modules/bootstrap/scss/variables";
+
+$article-indicators: (
+  'deactive': '--#{$prefix}tertiary-color',
+  'draft': '--#{$prefix}secondary-color',
+  'expired': '--#{$prefix}emphasis-color',
+  'locking': '--#{$prefix}warning-bg-subtle',
+  'publish': '--#{$prefix}success',
+  'publish-checking': '--#{$prefix}success-bg-subtle',
+  'publish-reject': '--#{$prefix}warning-bg-subtle',
+  'publish-transfer': '--#{$prefix}info-bg-subtle',
+  'review-reject': '--#{$prefix}warning',
+  'review-transfer': '--#{$prefix}info',
+  'reviewing': '--#{$prefix}primary',
+  'waiting': '--#{$prefix}primary-bg-subtle'
+);
+
+#list-news-items {
+  --indicator-start-width: 0.125rem;
+
+  tr>td:first-child {
+    position: relative;
+
+    &::before {
+      content: "";
+      display: block;
+      width: var(--indicator-start-width);
+      height: 100%;
+      position: absolute;
+      left: 0;
+      top: 0;
+    }
+
+    @each $key, $value in $article-indicators {
+      &.indicator-#{$key}:before {
+        background-color: var(#{$value});
+      }
+    }
+
+    &.indicator-publish::before {
+      display: none;
+    }
+  }
+}
