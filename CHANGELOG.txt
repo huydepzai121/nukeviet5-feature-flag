@@ -24,6 +24,7 @@ NUKEVIET 5.0.00
 - System package addition: tecnickcom/tc-lib-color (v1.14.24), tecnickcom/tc-lib-barcode (v1.17.25), smarty/smarty (v4.3.1), pclzip/pclzip (2.8.2)
 - System package removal: symfony/options-resolver, endroid/qrcode
 - System: Add Hook, event system (#2481)
+- System: Add feature flags in core: variants, targeting rules, percentage rollout, per-user and per-session overrides, kill switch, audit log, import/export (Settings > Feature flags), helpers nv_feature_enabled/nv_feature_variant/nv_feature_payload, and theme selection by flag payload
 - System: Add nonce attribute management to CSP
 - Update Chart.js to v3.5.1
 - Module Statistics: Improve the Statistics module

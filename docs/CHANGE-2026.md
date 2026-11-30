@@ -1,5 +1,88 @@
 # Các thay đổi lớn trong NukeViet 5.0
 
+## 30/11/2026 Thêm feature flag vào core
+
+Core có thêm feature flag: bật tắt tính năng, chia biến thể A/B theo phần trăm, luật nhắm đối tượng (nhóm, quốc gia, thiết bị, ngôn ngữ, module...), gán cứng biến thể cho từng thành viên hoặc phiên, nút tắt khẩn cấp và lịch sử thay đổi. Quản lý tại Quản trị > Cấu hình > Feature flags (chỉ quản trị tối cao).
+
+Dùng trong code:
+```php
+if (nv_feature_enabled('new_checkout')) {
+    // giao diện mới
+}
+$variant = nv_feature_variant('site_ui');      // ví dụ 'a' hoặc 'b'
+$payload = nv_feature_payload('site_ui', []);  // payload JSON của biến thể
+```
+
+Chọn giao diện theo flag: điền khóa flag vào ô "Flag chọn giao diện" trong trang cấu hình feature flags. Biến thể nào có payload `{"theme": "ten_giao_dien"}` thì người nhận biến thể đó thấy giao diện tương ứng. Giao diện phải được thiết lập trước trong Quản lý giao diện.
+
+Hook mới: `feature_flag_context` (thêm thuộc tính vào ngữ cảnh đánh giá), `feature_flag_changed` (chạy sau mỗi lần sửa flag).
+
+Site đang chạy cần chạy SQL sau (đổi tiền tố `nv5` theo site):
+```sql
+CREATE TABLE nv5_feature_flags (
+  id int(11) unsigned NOT NULL AUTO_INCREMENT,
+  flag_key varchar(100) NOT NULL COMMENT 'Khóa flag, dùng trong code',
+  title varchar(250) NOT NULL DEFAULT '',
+  description text NOT NULL,
+  enabled tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '0: tắt hẳn (kill switch), 1: đang chạy',
+  variants text NOT NULL COMMENT 'JSON biến thể => payload',
+  off_variant varchar(50) NOT NULL DEFAULT 'off' COMMENT 'Biến thể trả về khi tắt',
+  default_rollout text NOT NULL COMMENT 'JSON phân bổ mặc định theo phần vạn',
+  salt varchar(32) NOT NULL DEFAULT '',
+  bots_off tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT 'Máy tìm kiếm luôn nhận biến thể tắt',
+  add_time int(11) unsigned NOT NULL DEFAULT '0',
+  edit_time int(11) unsigned NOT NULL DEFAULT '0',
+  edit_by int(11) unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (id),
+  UNIQUE KEY flag_key (flag_key)
+) ENGINE=InnoDB COMMENT 'Feature flag';
+
+CREATE TABLE nv5_feature_flags_rules (
+  id int(11) unsigned NOT NULL AUTO_INCREMENT,
+  flag_id int(11) unsigned NOT NULL,
+  title varchar(250) NOT NULL DEFAULT '',
+  weight smallint(4) unsigned NOT NULL DEFAULT '0' COMMENT 'Thứ tự xét, luật khớp đầu tiên thắng',
+  conditions text NOT NULL COMMENT 'JSON danh sách điều kiện (AND)',
+  rollout text NOT NULL COMMENT 'JSON phân bổ theo phần vạn',
+  status tinyint(1) unsigned NOT NULL DEFAULT '1',
+  PRIMARY KEY (id),
+  KEY flag_id (flag_id, weight)
+) ENGINE=InnoDB COMMENT 'Luật nhắm đối tượng của feature flag';
+
+CREATE TABLE nv5_feature_flags_overrides (
+  id int(11) unsigned NOT NULL AUTO_INCREMENT,
+  flag_id int(11) unsigned NOT NULL,
+  subject_type varchar(10) NOT NULL DEFAULT 'user' COMMENT 'user hoặc session',
+  subject_id varchar(64) NOT NULL,
+  variant varchar(50) NOT NULL,
+  note varchar(250) NOT NULL DEFAULT '',
+  add_time int(11) unsigned NOT NULL DEFAULT '0',
+  add_by int(11) unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (id),
+  UNIQUE KEY subject (flag_id, subject_type, subject_id),
+  KEY subject_lookup (subject_type, subject_id)
+) ENGINE=InnoDB COMMENT 'Gán cứng biến thể feature flag cho thành viên hoặc phiên';
+
+CREATE TABLE nv5_feature_flags_audit (
+  id int(11) unsigned NOT NULL AUTO_INCREMENT,
+  flag_id int(11) unsigned NOT NULL DEFAULT '0',
+  flag_key varchar(100) NOT NULL DEFAULT '',
+  action varchar(30) NOT NULL,
+  data_before mediumtext NOT NULL,
+  data_after mediumtext NOT NULL,
+  userid int(11) unsigned NOT NULL DEFAULT '0',
+  add_time int(11) unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (id),
+  KEY flag_id (flag_id),
+  KEY add_time (add_time)
+) ENGINE=InnoDB COMMENT 'Lịch sử thay đổi feature flag';
+
+INSERT INTO nv5_config (lang, module, config_name, config_value) VALUES
+('sys', 'global', 'featureflags_disable_all', '0'),
+('sys', 'global', 'featureflags_cache_ttl', '0'),
+('sys', 'global', 'featureflags_theme_flag', '');
+```
+
 ## 10/10/2026 Xóa giao diện admin_default và default cũ
 
 Sau cập nhật, thư mục `themes/admin_default` và `themes/default` vẫn còn nhưng nội dung đã là `admin_future` và `future` chuyển sang. Giao diện cũ (XTemplate, Bootstrap 3) bị xóa.
