@@ -323,6 +323,7 @@ $sql_create_table[] = 'INSERT INTO ' . NV_CONFIG_GLOBALTABLE . " (lang, module, 
 ('sys', 'global', 'featureflags_disable_all', '0'),
 ('sys', 'global', 'featureflags_cache_ttl', '0'),
 ('sys', 'global', 'featureflags_theme_flag', ''),
+('sys', 'global', 'featureflags_tracking', '1'),
 
 ('sys', 'define', 'nv_gfx_width', '150'),
 ('sys', 'define', 'nv_gfx_height', '40'),

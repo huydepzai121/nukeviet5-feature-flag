@@ -21,6 +21,8 @@ $ff = FeatureFlag::getInstance();
 $ff_table = $ff->table();
 $base_url = NV_BASE_ADMINURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&' . NV_NAME_VARIABLE . '=' . $module_name . '&' . NV_OP_VARIABLE . '=' . $op;
 $ff_ops = ['eq', 'neq', 'in', 'not_in', 'gte', 'lte', 'exists'];
+// Màu cho từng biến thể theo thứ tự, dùng chung cho thanh tỉ lệ và biểu đồ
+$ff_palette = ['#1a73e8', '#e8710a', '#12b5cb', '#9334e6', '#e52592', '#188038', '#f9ab00', '#5f6368'];
 
 /**
  * Trả lỗi dạng JSON cho form ajax
@@ -292,6 +294,9 @@ function ff_validate($in, $id = 0)
 
     $data = [];
     $data['flag_key'] = strtolower(trim((string) ($in['flag_key'] ?? '')));
+    if ($data['flag_key'] === '' and trim((string) ($in['title'] ?? '')) !== '') {
+        $data['flag_key'] = ff_make_key($in['title'], $id);
+    }
     if (!preg_match('/^[a-z0-9][a-z0-9\_\.\-]{1,99}$/', $data['flag_key'])) {
         return ['error' => $nv_Lang->getModule('featureflags_err_key'), 'input' => 'flag_key'];
     }
@@ -304,6 +309,9 @@ function ff_validate($in, $id = 0)
     }
 
     $data['title'] = nv_substr(trim(strip_tags((string) ($in['title'] ?? ''))), 0, 250);
+    if ($data['title'] === '') {
+        $data['title'] = $data['flag_key'];
+    }
     $data['description'] = trim(strip_tags((string) ($in['description'] ?? '')));
     $data['enabled'] = empty($in['enabled']) ? 0 : 1;
     $data['bots_off'] = empty($in['bots_off']) ? 0 : 1;
@@ -346,6 +354,245 @@ function ff_validate($in, $id = 0)
     return ['data' => $data];
 }
 
+/**
+ * Tạo bảng thống kê nếu site cài từ bản trước chưa có, để quản trị không phải chạy SQL bằng tay
+ */
+function ff_ensure_stats_tables()
+{
+    global $db, $ff, $global_config;
+
+    try {
+        if ($db->query("SHOW TABLES LIKE " . $db->quote($ff->table('events')))->fetchColumn()) {
+            return;
+        }
+        $db->query('CREATE TABLE IF NOT EXISTS ' . $ff->table('exposures') . " (
+            flag_id int(11) unsigned NOT NULL,
+            stat_day int(8) unsigned NOT NULL,
+            unit_id varchar(40) NOT NULL,
+            variant varchar(50) NOT NULL,
+            is_user tinyint(1) unsigned NOT NULL DEFAULT '0',
+            add_time int(11) unsigned NOT NULL DEFAULT '0',
+            PRIMARY KEY (flag_id, stat_day, unit_id),
+            KEY flag_variant (flag_id, stat_day, variant)
+        ) ENGINE=InnoDB");
+        $db->query('CREATE TABLE IF NOT EXISTS ' . $ff->table('events') . " (
+            flag_id int(11) unsigned NOT NULL,
+            stat_day int(8) unsigned NOT NULL,
+            unit_id varchar(40) NOT NULL,
+            event varchar(50) NOT NULL,
+            variant varchar(50) NOT NULL,
+            is_user tinyint(1) unsigned NOT NULL DEFAULT '0',
+            add_time int(11) unsigned NOT NULL DEFAULT '0',
+            PRIMARY KEY (flag_id, stat_day, unit_id, event),
+            KEY flag_event (flag_id, event, stat_day)
+        ) ENGINE=InnoDB");
+        if (!isset($global_config['featureflags_tracking'])) {
+            ff_set_config('featureflags_tracking', '1');
+        }
+    } catch (Throwable $e) {
+        trigger_error($e->getMessage());
+    }
+}
+
+/**
+ * Ghi một cấu hình chung của hệ thống
+ *
+ * @param string $name
+ * @param string $value
+ */
+function ff_set_config($name, $value)
+{
+    global $db, $global_config;
+
+    $sth = $db->prepare('INSERT INTO ' . NV_CONFIG_GLOBALTABLE . " (lang, module, config_name, config_value) VALUES ('sys', 'global', :config_name, :config_value) ON DUPLICATE KEY UPDATE config_value = VALUES(config_value)");
+    $sth->bindValue(':config_name', $name, PDO::PARAM_STR);
+    $sth->bindValue(':config_value', (string) $value, PDO::PARAM_STR);
+    $sth->execute();
+    $global_config[$name] = (string) $value;
+    nv_save_file_config_global();
+}
+
+/**
+ * Tạo khóa flag từ tên, ví dụ "Giao diện mới" thành giao_dien_moi, thêm số nếu trùng
+ *
+ * @param string $title
+ * @param int    $id
+ * @return string
+ */
+function ff_make_key($title, $id = 0)
+{
+    global $db, $ff;
+
+    $base = strtolower(str_replace('-', '_', change_alias(nv_substr((string) $title, 0, 80))));
+    $base = trim(preg_replace('/[^a-z0-9\_]+/', '', $base), '_');
+    if (strlen($base) < 2) {
+        $base = 'flag_' . ($base !== '' ? $base : date('ymdHis'));
+    }
+    $key = $base;
+    $sth = $db->prepare('SELECT COUNT(*) FROM ' . $ff->table() . ' WHERE flag_key = :flag_key AND id != :id');
+    for ($i = 2; $i < 100; ++$i) {
+        $sth->bindValue(':flag_key', $key, PDO::PARAM_STR);
+        $sth->bindValue(':id', $id, PDO::PARAM_INT);
+        $sth->execute();
+        if (!$sth->fetchColumn()) {
+            break;
+        }
+        $key = $base . '_' . $i;
+    }
+
+    return $key;
+}
+
+/**
+ * Tên hiển thị của các biến thể: lấy "label" trong dữ liệu biến thể, không có thì dùng mã biến thể
+ *
+ * @param array $variants
+ * @return array mã => tên
+ */
+function ff_variant_labels($variants)
+{
+    $labels = [];
+    foreach ($variants as $key => $payload) {
+        $label = is_array($payload) ? trim((string) ($payload['label'] ?? '')) : '';
+        if ($label === '' and is_array($payload) and !empty($payload['theme'])) {
+            $label = (string) $payload['theme'];
+        }
+        $labels[(string) $key] = $label !== '' ? $label : (string) $key;
+    }
+
+    return $labels;
+}
+
+/**
+ * Đoán kiểu flag để hiện form phù hợp: theme (đổi giao diện), toggle (bật/tắt), advanced (tùy chỉnh)
+ *
+ * @param array $variants
+ * @return string
+ */
+function ff_detect_type($variants)
+{
+    $keys = array_map('strval', array_keys($variants));
+    foreach ($variants as $payload) {
+        if (is_array($payload) and !empty($payload['theme'])) {
+            return 'theme';
+        }
+    }
+    sort($keys);
+    if ($keys === ['off', 'on']) {
+        foreach ($variants as $payload) {
+            if ($payload !== null and !(is_array($payload) and array_diff(array_keys($payload), ['label']) === [])) {
+                return 'advanced';
+            }
+        }
+
+        return 'toggle';
+    }
+
+    return 'advanced';
+}
+
+/**
+ * Đổi phân bổ dạng phần vạn sang phần trăm theo biến thể
+ *
+ * @param array $rollout
+ * @return array mã => phần trăm
+ */
+function ff_rollout_percent($rollout)
+{
+    $out = [];
+    foreach (FeatureFlag::normalizeRollout(is_array($rollout) ? $rollout : []) as $item) {
+        $out[$item['variant']] = ($out[$item['variant']] ?? 0) + $item['weight'] / 100;
+    }
+
+    return $out;
+}
+
+/**
+ * Số người khác nhau đã thấy từng biến thể từ một ngày trở đi
+ *
+ * @param int      $from_day YYYYMMDD
+ * @param int|null $flag_id  null là mọi flag
+ * @return array [flag_id][variant] => ['people', 'guests']
+ */
+function ff_people_by_variant($from_day, $flag_id = null)
+{
+    global $db, $ff;
+
+    $out = [];
+    $sql = 'SELECT flag_id, variant, COUNT(DISTINCT unit_id) people, COUNT(DISTINCT CASE WHEN is_user = 0 THEN unit_id END) guests FROM ' . $ff->table('exposures') . ' WHERE stat_day >= ' . (int) $from_day . ($flag_id !== null ? ' AND flag_id = ' . (int) $flag_id : '') . ' GROUP BY flag_id, variant';
+    try {
+        $result = $db->query($sql);
+        while ($row = $result->fetch()) {
+            $out[(int) $row['flag_id']][$row['variant']] = ['people' => (int) $row['people'], 'guests' => (int) $row['guests']];
+        }
+    } catch (Throwable $e) {
+        trigger_error($e->getMessage());
+    }
+
+    return $out;
+}
+
+/**
+ * Tổng số người khác nhau đã thấy flag (một người có thể đổi biến thể nên không cộng từ từng biến thể)
+ *
+ * @param int      $from_day
+ * @param int|null $flag_id
+ * @return array [flag_id] => ['people', 'guests']
+ */
+function ff_people_total($from_day, $flag_id = null)
+{
+    global $db, $ff;
+
+    $out = [];
+    $sql = 'SELECT flag_id, COUNT(DISTINCT unit_id) people, COUNT(DISTINCT CASE WHEN is_user = 0 THEN unit_id END) guests FROM ' . $ff->table('exposures') . ' WHERE stat_day >= ' . (int) $from_day . ($flag_id !== null ? ' AND flag_id = ' . (int) $flag_id : '') . ' GROUP BY flag_id';
+    try {
+        $result = $db->query($sql);
+        while ($row = $result->fetch()) {
+            $out[(int) $row['flag_id']] = ['people' => (int) $row['people'], 'guests' => (int) $row['guests']];
+        }
+    } catch (Throwable $e) {
+        trigger_error($e->getMessage());
+    }
+
+    return $out;
+}
+
+/**
+ * Danh sách biến thể kèm tên, màu, số người trong một khoảng để hiện thanh tỉ lệ
+ *
+ * @param array $variants
+ * @param array $people   [variant] => ['people', 'guests']
+ * @return array
+ */
+function ff_variant_rows($variants, $people)
+{
+    global $ff_palette;
+
+    $labels = ff_variant_labels($variants);
+    $total = 0;
+    foreach ($labels as $key => $label) {
+        $total += $people[$key]['people'] ?? 0;
+    }
+    $rows = [];
+    $i = 0;
+    foreach ($labels as $key => $label) {
+        $n = $people[$key]['people'] ?? 0;
+        $rows[] = [
+            'key' => $key,
+            'label' => $label,
+            'color' => $ff_palette[$i++ % count($ff_palette)],
+            'people' => $n,
+            'guests' => $people[$key]['guests'] ?? 0,
+            'members' => $n - ($people[$key]['guests'] ?? 0),
+            'share' => $total > 0 ? round($n * 100 / $total, 1) : 0
+        ];
+    }
+
+    return $rows;
+}
+
+ff_ensure_stats_tables();
+
 // Các trường JSON đọc không qua bộ lọc vì bộ lọc mã hóa dấu nháy, dữ liệu được json_decode và kiểm tra chặt trước khi lưu
 $id = $nv_Request->get_int('id', 'get,post', -1);
 
@@ -381,23 +628,22 @@ if ($nv_Request->get_title('ffaction', 'post', '') != '') {
 
     // Cấu hình chung
     if ($ffaction == 'settings') {
-        $theme_flag = $nv_Request->get_title('featureflags_theme_flag', 'post', '');
-        if ($theme_flag !== '' and !preg_match('/^[a-z0-9][a-z0-9\_\.\-]{1,99}$/', $theme_flag)) {
-            ff_error($nv_Lang->getModule('featureflags_err_key'), 'featureflags_theme_flag');
-        }
         $config = [
             'featureflags_disable_all' => (string) ($nv_Request->get_int('featureflags_disable_all', 'post', 0) ? 1 : 0),
-            'featureflags_cache_ttl' => (string) max(0, $nv_Request->get_int('featureflags_cache_ttl', 'post', 0)),
-            'featureflags_theme_flag' => $theme_flag
+            'featureflags_tracking' => (string) ($nv_Request->get_int('featureflags_tracking', 'post', 0) ? 1 : 0),
+            'featureflags_cache_ttl' => (string) max(0, $nv_Request->get_int('featureflags_cache_ttl', 'post', 0))
         ];
-        $sth = $db->prepare('UPDATE ' . NV_CONFIG_GLOBALTABLE . " SET config_value = :config_value WHERE lang = 'sys' AND module = 'global' AND config_name = :config_name");
+        if ($nv_Request->isset_request('featureflags_theme_flag', 'post')) {
+            $theme_flag = $nv_Request->get_title('featureflags_theme_flag', 'post', '');
+            if ($theme_flag !== '' and !preg_match('/^[a-z0-9][a-z0-9\_\.\-]{1,99}$/', $theme_flag)) {
+                ff_error($nv_Lang->getModule('featureflags_err_key'), 'featureflags_theme_flag');
+            }
+            $config['featureflags_theme_flag'] = $theme_flag;
+        }
         foreach ($config as $config_name => $config_value) {
-            $sth->bindValue(':config_name', $config_name, PDO::PARAM_STR);
-            $sth->bindValue(':config_value', $config_value, PDO::PARAM_STR);
-            $sth->execute();
+            ff_set_config($config_name, $config_value);
         }
         nv_insert_logs(NV_LANG_DATA, $module_name, 'LOG_FEATURE_FLAG_SETTINGS', json_encode($config, NV_JSON_ENCODE), $admin_info['userid']);
-        nv_save_file_config_global();
         $ff->clearCache();
 
         nv_jsonOutput([
@@ -415,6 +661,9 @@ if ($nv_Request->get_title('ffaction', 'post', '') != '') {
             if (empty($before)) {
                 ff_error($nv_Lang->getModule('featureflags_err_not_found'));
             }
+        }
+        if (trim($nv_Request->get_title('title', 'post', '')) === '') {
+            ff_error($nv_Lang->getModule('featureflags_err_title'), 'title');
         }
         $check = ff_validate([
             'flag_key' => $nv_Request->get_title('flag_key', 'post', ''),
@@ -442,6 +691,17 @@ if ($nv_Request->get_title('ffaction', 'post', '') != '') {
             ff_error($nv_Lang->getModule('featureflags_err_save'));
         }
         ff_audit($new_id, $check['data']['flag_key'], $id > 0 ? 'edit' : 'add', ff_export_row($before), ff_export_row(ff_get_flag($new_id)));
+
+        // Flag dùng để chọn giao diện cho toàn site
+        $current_theme_flag = (string) ($global_config['featureflags_theme_flag'] ?? '');
+        $was_theme_flag = $current_theme_flag !== '' && ($current_theme_flag === $check['data']['flag_key'] or $current_theme_flag === ($before['flag_key'] ?? null));
+        if ($nv_Request->get_int('use_theme', 'post', 0)) {
+            if ($current_theme_flag !== $check['data']['flag_key']) {
+                ff_set_config('featureflags_theme_flag', $check['data']['flag_key']);
+            }
+        } elseif ($was_theme_flag) {
+            ff_set_config('featureflags_theme_flag', '');
+        }
 
         nv_jsonOutput([
             'status' => 'OK',
@@ -474,7 +734,10 @@ if ($nv_Request->get_title('ffaction', 'post', '') != '') {
 
     // Xóa flag
     if ($ffaction == 'delete') {
-        foreach (['', 'rules', 'overrides'] as $suffix) {
+        if (($global_config['featureflags_theme_flag'] ?? '') === $flag['flag_key']) {
+            ff_set_config('featureflags_theme_flag', '');
+        }
+        foreach (['', 'rules', 'overrides', 'exposures', 'events'] as $suffix) {
             $sth = $db->prepare('DELETE FROM ' . $ff->table($suffix) . ' WHERE ' . ($suffix == '' ? 'id' : 'flag_id') . ' = :id');
             $sth->bindValue(':id', $id, PDO::PARAM_INT);
             $sth->execute();
@@ -613,87 +876,252 @@ if ($nv_Request->get_title('ffaction', 'post', '') != '') {
 
 $tpl = new \NukeViet\Template\NVSmarty();
 $tpl->setTemplateDir(get_module_tpl_dir('featureflags.tpl'));
+$tpl->registerPlugin('modifier', 'nv_number_format', 'nv_number_format');
+$tpl->registerPlugin('modifier', 'count', 'count');
 $tpl->assign('LANG', $nv_Lang);
 $tpl->assign('MODULE_NAME', $module_name);
 $tpl->assign('OP', $op);
 $tpl->assign('BASE_URL', $base_url);
 $tpl->assign('CHECKSS', csrf_create($csrf_key));
 
-if ($id >= 0) {
+$theme_flag = (string) ($global_config['featureflags_theme_flag'] ?? '');
+$day_today = FeatureFlag::statDay();
+$day_7 = FeatureFlag::statDay(NV_CURRENTTIME - 6 * 86400);
+$day_30 = FeatureFlag::statDay(NV_CURRENTTIME - 29 * 86400);
+
+if ($id > 0 and $nv_Request->isset_request('stats', 'get')) {
+    // Trang kết quả của một flag
+    $flag = ff_get_flag($id);
+    if (empty($flag)) {
+        nv_redirect_location($base_url);
+    }
+    $variants = json_decode($flag['variants'], true) ?: [];
+    $labels = ff_variant_labels($variants);
+    $p_today = ff_people_by_variant($day_today, $id)[$id] ?? [];
+    $p_7 = ff_people_by_variant($day_7, $id)[$id] ?? [];
+    $p_30 = ff_people_by_variant($day_30, $id)[$id] ?? [];
+
+    $rows = ff_variant_rows($variants, $p_7);
+    foreach ($rows as &$row) {
+        $row['today'] = $p_today[$row['key']]['people'] ?? 0;
+        $row['month'] = $p_30[$row['key']]['people'] ?? 0;
+        $row['month_guests'] = $p_30[$row['key']]['guests'] ?? 0;
+    }
+    unset($row);
+
+    // Số người mỗi ngày theo biến thể trong 30 ngày
+    $days = [];
+    for ($t = NV_CURRENTTIME - 29 * 86400; $t <= NV_CURRENTTIME; $t += 86400) {
+        $days[FeatureFlag::statDay($t)] = date('d/m', $t);
+    }
+    $daily = [];
+    $sth = $db->prepare('SELECT stat_day, variant, COUNT(*) num FROM ' . $ff->table('exposures') . ' WHERE flag_id = :id AND stat_day >= :day GROUP BY stat_day, variant');
+    $sth->bindValue(':id', $id, PDO::PARAM_INT);
+    $sth->bindValue(':day', $day_30, PDO::PARAM_INT);
+    $sth->execute();
+    while ($r = $sth->fetch()) {
+        $daily[$r['variant']][(int) $r['stat_day']] = (int) $r['num'];
+    }
+    $chart = ['categories' => array_values($days), 'series' => [], 'colors' => []];
+    foreach ($rows as $row) {
+        $data = [];
+        foreach (array_keys($days) as $d) {
+            $data[] = $daily[$row['key']][$d] ?? 0;
+        }
+        $chart['series'][] = ['name' => $row['label'], 'data' => $data];
+        $chart['colors'][] = $row['color'];
+    }
+
+    // Sự kiện chuyển đổi trong 30 ngày, tỉ lệ = số người làm sự kiện / số người thấy biến thể
+    $events = [];
+    $sth = $db->prepare('SELECT event, variant, COUNT(DISTINCT unit_id) num FROM ' . $ff->table('events') . ' WHERE flag_id = :id AND stat_day >= :day GROUP BY event, variant ORDER BY event');
+    $sth->bindValue(':id', $id, PDO::PARAM_INT);
+    $sth->bindValue(':day', $day_30, PDO::PARAM_INT);
+    $sth->execute();
+    while ($r = $sth->fetch()) {
+        $events[$r['event']][$r['variant']] = (int) $r['num'];
+    }
+    $event_rows = [];
+    foreach ($events as $event => $by_variant) {
+        $cells = [];
+        $best = null;
+        foreach ($rows as $row) {
+            $n = $by_variant[$row['key']] ?? 0;
+            $rate = $row['month'] > 0 ? round($n * 100 / $row['month'], 1) : 0;
+            $cells[] = ['num' => $n, 'rate' => $rate];
+            if ($rate > 0 and ($best === null or $rate > $cells[$best]['rate'])) {
+                $best = count($cells) - 1;
+            }
+        }
+        if ($best !== null) {
+            $cells[$best]['best'] = true;
+        }
+        $event_rows[] = ['event' => $event, 'cells' => $cells];
+    }
+
+    $total_7 = ff_people_total($day_7, $id)[$id] ?? ['people' => 0, 'guests' => 0];
+    $total_30 = ff_people_total($day_30, $id)[$id] ?? ['people' => 0, 'guests' => 0];
+    $total_today = ff_people_total($day_today, $id)[$id] ?? ['people' => 0, 'guests' => 0];
+
+    $page_title = $nv_Lang->getModule('featureflags_stats_of', $flag['title']);
+    $tpl->assign('ID', $id);
+    $tpl->assign('FLAG', $flag);
+    $tpl->assign('ROWS', $rows);
+    $tpl->assign('TOTAL', ['today' => $total_today, 'week' => $total_7, 'month' => $total_30]);
+    $tpl->assign('CHART', json_encode($chart, NV_JSON_ENCODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT));
+    $tpl->assign('EVENTS', $event_rows);
+    $tpl->assign('TRACKING', !isset($global_config['featureflags_tracking']) or !empty($global_config['featureflags_tracking']));
+    $tpl->assign('IS_THEME_FLAG', $theme_flag !== '' and $theme_flag === $flag['flag_key']);
+    $tpl->assign('OFF_LABEL', $labels[$flag['off_variant']] ?? $flag['off_variant']);
+    $contents = $tpl->fetch('featureflags-stats.tpl');
+} elseif ($id >= 0) {
     // Trang thêm, sửa một flag
+    $groups = [];
+    foreach (nv_groups_list() as $gid => $gtitle) {
+        if (!in_array((int) $gid, [4, 5, 6], true)) {
+            $groups[] = ['id' => (int) $gid, 'title' => strip_tags((string) $gtitle)];
+        }
+    }
+    $langs = [];
+    foreach ($global_config['allow_sitelangs'] as $lang_i) {
+        $langs[] = ['code' => $lang_i, 'name' => $language_array[$lang_i]['name'] ?? $lang_i];
+    }
+    // Giao diện đã thiết lập trong Quản lý giao diện
+    $themes = [];
+    $result = $db->query('SELECT DISTINCT theme FROM ' . NV_PREFIXLANG . '_modthemes WHERE func_id = 0 ORDER BY theme');
+    while ($theme = $result->fetchColumn()) {
+        if (!preg_match($global_config['check_theme'], $theme) or !is_file(NV_ROOTDIR . '/themes/' . $theme . '/config.ini')) {
+            continue;
+        }
+        $name = $theme;
+        $xml = @simplexml_load_file(NV_ROOTDIR . '/themes/' . $theme . '/config.ini');
+        if ($xml !== false and !empty($xml->info->name)) {
+            $name = (string) $xml->info->name;
+        }
+        $themes[] = [
+            'value' => $theme,
+            'name' => $name . ($theme == $global_config['site_theme'] ? ' (' . $nv_Lang->getModule('featureflags_theme_current') . ')' : ''),
+            'current' => $theme == $global_config['site_theme']
+        ];
+    }
+
+    $overrides = [];
+    $audits = [];
     if ($id > 0) {
         $flag = ff_get_flag($id);
         if (empty($flag)) {
             nv_redirect_location($base_url);
         }
         $export = ff_export_row($flag);
-        $form = [
-            'flag_key' => $flag['flag_key'],
-            'title' => $flag['title'],
-            'description' => $flag['description'],
-            'enabled' => (int) $flag['enabled'],
-            'bots_off' => (int) $flag['bots_off'],
-            'variants' => json_encode($export['variants'], NV_JSON_ENCODE | JSON_PRETTY_PRINT),
-            'off_variant' => $flag['off_variant'],
-            'default_rollout' => json_encode($export['default_rollout'], NV_JSON_ENCODE | JSON_PRETTY_PRINT),
-            'rules' => json_encode($export['rules'], NV_JSON_ENCODE | JSON_PRETTY_PRINT)
-        ];
-        $page_title = $nv_Lang->getModule('featureflags_edit', $flag['flag_key']);
+        $page_title = $nv_Lang->getModule('featureflags_edit', $flag['title']);
+        $labels = ff_variant_labels($export['variants']);
 
-        $overrides = [];
         $sth = $db->prepare('SELECT * FROM ' . $ff->table('overrides') . ' WHERE flag_id = :id ORDER BY subject_type ASC, id DESC');
         $sth->bindValue(':id', $id, PDO::PARAM_INT);
         $sth->execute();
         while ($row = $sth->fetch()) {
+            $row['label'] = $labels[$row['variant']] ?? $row['variant'];
             $overrides[] = $row;
         }
 
-        $audits = [];
         $sth = $db->prepare('SELECT a.*, u.username FROM ' . $ff->table('audit') . ' a LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' u ON a.userid = u.userid WHERE a.flag_id = :id ORDER BY a.id DESC LIMIT 30');
         $sth->bindValue(':id', $id, PDO::PARAM_INT);
         $sth->execute();
         while ($row = $sth->fetch()) {
             $row['time'] = nv_datetime_format($row['add_time']);
+            $row['action_text'] = $nv_Lang->existsModule('featureflags_act_' . $row['action']) ? $nv_Lang->getModule('featureflags_act_' . $row['action']) : $row['action'];
             $audits[] = $row;
         }
-
-        $tpl->assign('VARIANTS', array_keys($export['variants']));
-        $tpl->assign('OVERRIDES', $overrides);
-        $tpl->assign('AUDITS', $audits);
+        $tpl->assign('VARIANT_LABELS', $labels);
     } else {
-        $form = [
+        $page_title = $nv_Lang->getModule('featureflags_add');
+        $export = [
             'flag_key' => '',
             'title' => '',
             'description' => '',
             'enabled' => 0,
             'bots_off' => 1,
-            'variants' => "{\n    \"off\": null,\n    \"on\": null\n}",
-            'off_variant' => 'off',
-            'default_rollout' => "[\n    {\"variant\": \"on\", \"weight\": 1000}\n]",
-            'rules' => '[]'
+            'variants' => [],
+            'off_variant' => '',
+            'default_rollout' => [],
+            'rules' => []
         ];
-        $page_title = $nv_Lang->getModule('featureflags_add');
-        $tpl->assign('VARIANTS', []);
-        $tpl->assign('OVERRIDES', []);
-        $tpl->assign('AUDITS', []);
+        $tpl->assign('VARIANT_LABELS', []);
     }
+
+    // Dữ liệu cho form dựng bằng JS, mọi giá trị đều được JS escape khi hiển thị
+    $form_variants = [];
+    foreach ($export['variants'] as $key => $payload) {
+        $extra = is_array($payload) ? array_diff_key($payload, ['label' => 1, 'theme' => 1]) : $payload;
+        $form_variants[] = [
+            'key' => (string) $key,
+            'label' => is_array($payload) ? (string) ($payload['label'] ?? '') : '',
+            'theme' => is_array($payload) ? (string) ($payload['theme'] ?? '') : '',
+            'extra' => ($extra === null or $extra === []) ? '' : json_encode($extra, NV_JSON_ENCODE | JSON_PRETTY_PRINT)
+        ];
+    }
+    $form_rules = [];
+    foreach ($export['rules'] as $rule) {
+        $form_rules[] = [
+            'title' => $rule['title'],
+            'status' => (int) $rule['status'],
+            'conditions' => $rule['conditions'],
+            'split' => ff_rollout_percent($rule['rollout'])
+        ];
+    }
+    $ffdata = [
+        'id' => $id,
+        'flag_key' => $export['flag_key'],
+        'type' => $id > 0 ? ff_detect_type($export['variants']) : 'theme',
+        'variants' => $form_variants,
+        'off_variant' => $export['off_variant'],
+        'split' => ff_rollout_percent($export['default_rollout']),
+        'rules' => $form_rules,
+        'options' => ['themes' => $themes, 'groups' => $groups, 'langs' => $langs],
+        'lang' => []
+    ];
+    foreach ([
+        'toggle_off_label', 'toggle_on_label', 'new_theme_a', 'new_theme_b', 'new_variant', 'variant_label', 'variant_theme',
+        'theme_pick', 'variant_default', 'variant_remove', 'variant_extra', 'variant_extra_des', 'split_over', 'split_rest',
+        'split_total', 'segment_if', 'segment_and', 'cond_raw', 'f_audience', 'f_device', 'f_lang', 'f_country', 'op_is',
+        'op_not', 'v_country_ph', 'v_guest', 'v_member', 'v_group', 'v_mobile', 'v_desktop', 'cond_remove', 'segment',
+        'segment_off', 'segment_remove', 'cond_add', 'segment_then', 'type_change_confirm', 'err_title', 'err_min_variants',
+        'err_label', 'err_label_dup', 'err_theme', 'err_extra', 'err_split', 'err_cond'
+    ] as $js_key) {
+        $ffdata['lang'][$js_key] = $nv_Lang->getModule('featureflags_' . $js_key);
+    }
+
     $tpl->assign('ID', $id);
-    $tpl->assign('FORM', $form);
-    $tpl->assign('OPS', implode(', ', $ff_ops));
+    $tpl->assign('FORM', $export);
+    $tpl->assign('USE_THEME', $id > 0 ? ($theme_flag !== '' and $theme_flag === $export['flag_key']) : ($theme_flag === ''));
+    $tpl->assign('FFDATA', json_encode($ffdata, NV_JSON_ENCODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT));
+    $tpl->assign('OVERRIDES', $overrides);
+    $tpl->assign('AUDITS', $audits);
     $contents = $tpl->fetch('featureflags-form.tpl');
 } else {
-    // Danh sách flag
+    // Danh sách flag dạng thẻ
+    $p_7 = ff_people_by_variant($day_7);
+    $totals = ff_people_total($day_7);
     $flags = [];
-    $result = $db->query('SELECT f.*, (SELECT COUNT(*) FROM ' . $ff->table('rules') . ' r WHERE r.flag_id = f.id) num_rules, (SELECT COUNT(*) FROM ' . $ff->table('overrides') . ' o WHERE o.flag_id = f.id) num_overrides FROM ' . $ff_table . ' f ORDER BY f.flag_key ASC');
+    $result = $db->query('SELECT f.*, (SELECT COUNT(*) FROM ' . $ff->table('rules') . ' r WHERE r.flag_id = f.id) num_rules, (SELECT COUNT(*) FROM ' . $ff->table('overrides') . ' o WHERE o.flag_id = f.id) num_overrides FROM ' . $ff_table . ' f ORDER BY f.enabled DESC, f.edit_time DESC');
     while ($row = $result->fetch()) {
+        $fid = (int) $row['id'];
+        $variants = json_decode($row['variants'], true) ?: [];
+        $labels = ff_variant_labels($variants);
         $row['edit_time'] = nv_datetime_format($row['edit_time']);
+        $row['variant_rows'] = ff_variant_rows($variants, $p_7[$fid] ?? []);
+        $row['people'] = $totals[$fid]['people'] ?? 0;
+        $row['guests'] = $totals[$fid]['guests'] ?? 0;
+        $row['off_label'] = $labels[$row['off_variant']] ?? $row['off_variant'];
+        $row['is_theme_flag'] = ($theme_flag !== '' and $theme_flag === $row['flag_key']);
+        $row['type'] = ff_detect_type($variants);
         $flags[] = $row;
     }
     $tpl->assign('FLAGS', $flags);
     $tpl->assign('CONFIG', [
         'featureflags_disable_all' => (int) ($global_config['featureflags_disable_all'] ?? 0),
-        'featureflags_cache_ttl' => (int) ($global_config['featureflags_cache_ttl'] ?? 0),
-        'featureflags_theme_flag' => (string) ($global_config['featureflags_theme_flag'] ?? '')
+        'featureflags_tracking' => (int) ($global_config['featureflags_tracking'] ?? 1),
+        'featureflags_cache_ttl' => (int) ($global_config['featureflags_cache_ttl'] ?? 0)
     ]);
     $tpl->assign('EXPORT_URL', $base_url . '&export=1&checkss=' . csrf_create($csrf_key));
     $contents = $tpl->fetch('featureflags.tpl');

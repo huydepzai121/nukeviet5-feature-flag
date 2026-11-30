@@ -39,6 +39,17 @@ class FeatureFlag
     /** Cookie định danh khách chưa đăng nhập để chia bucket ổn định */
     public const UNIT_COOKIE = 'nv_ffid';
 
+    /** Số ngày giữ dữ liệu thống kê */
+    public const STATS_KEEP_DAYS = 180;
+
+    /** Lý do không ghi nhận vào thống kê (flag không chạy hoặc máy tìm kiếm) */
+    private const UNTRACKED_REASONS = [
+        Evaluator::REASON_NOT_FOUND,
+        Evaluator::REASON_GLOBAL_OFF,
+        Evaluator::REASON_KILLED,
+        Evaluator::REASON_BOT
+    ];
+
     private static ?FeatureFlag $instance = null;
 
     private $db;
@@ -46,6 +57,10 @@ class FeatureFlag
     private string $tablePrefix;
     private bool $globalOff;
     private int $cacheTtl;
+    private bool $tracking;
+
+    /** @var array<string, bool> Lượt đã ghi trong request để không ghi lại */
+    private array $tracked = [];
 
     /** @var array<string, array>|null Bộ luật đã chuẩn hóa, khóa là flag_key */
     private ?array $ruleset = null;
@@ -67,14 +82,16 @@ class FeatureFlag
      * @param string $tablePrefix Tiền tố bảng, ví dụ nv5
      * @param bool   $globalOff   Tắt toàn bộ feature flag
      * @param int    $cacheTtl    Thời gian sống của cache bộ luật (giây), 0 là không hết hạn
+     * @param bool   $tracking    Ghi nhận số người thấy từng biến thể
      */
-    public function __construct($db, $cache, string $tablePrefix, bool $globalOff = false, int $cacheTtl = 0)
+    public function __construct($db, $cache, string $tablePrefix, bool $globalOff = false, int $cacheTtl = 0, bool $tracking = false)
     {
         $this->db = $db;
         $this->cache = $cache;
         $this->tablePrefix = $tablePrefix;
         $this->globalOff = $globalOff;
         $this->cacheTtl = $cacheTtl;
+        $this->tracking = $tracking;
     }
 
     /**
@@ -92,7 +109,8 @@ class FeatureFlag
                 $nv_Cache ?? null,
                 (string) $db_config['prefix'],
                 !empty($global_config['featureflags_disable_all']),
-                (int) ($global_config['featureflags_cache_ttl'] ?? 0)
+                (int) ($global_config['featureflags_cache_ttl'] ?? 0),
+                !isset($global_config['featureflags_tracking']) or !empty($global_config['featureflags_tracking'])
             );
         }
 
@@ -147,7 +165,106 @@ class FeatureFlag
             ];
         }
 
-        return $this->memo[$flagKey] = Evaluator::evaluate($flag, $context, $overrides, $this->globalOff);
+        $this->memo[$flagKey] = Evaluator::evaluate($flag, $context, $overrides, $this->globalOff);
+        if (!empty($flag)) {
+            $this->trackExposure((int) $flag['id'], $this->memo[$flagKey], $context);
+        }
+
+        return $this->memo[$flagKey];
+    }
+
+    /**
+     * Ghi nhận một sự kiện chuyển đổi (ví dụ bấm nút đăng ký) cho người truy cập hiện tại,
+     * gắn với biến thể họ đang thấy. Mỗi người chỉ được đếm một lần mỗi ngày cho mỗi sự kiện.
+     *
+     * @param string $flagKey
+     * @param string $event   Tên sự kiện: chữ thường, số, gạch dưới, gạch ngang
+     * @return bool Có ghi nhận hay không
+     */
+    public function track(string $flagKey, string $event): bool
+    {
+        if (!$this->tracking or !preg_match('/^[a-z0-9\_\-]{1,50}$/', $event)) {
+            return false;
+        }
+        $result = $this->evaluate($flagKey);
+        if (in_array($result['reason'], self::UNTRACKED_REASONS, true)) {
+            return false;
+        }
+        $flag = $this->getRuleset()[$flagKey] ?? null;
+        $context = $this->getContext();
+        if (empty($flag) or empty($context['unit_id'])) {
+            return false;
+        }
+
+        try {
+            $sth = $this->db->prepare('INSERT IGNORE INTO ' . $this->table('events') . ' (flag_id, stat_day, unit_id, event, variant, is_user, add_time) VALUES (:flag_id, :stat_day, :unit_id, :event, :variant, :is_user, :add_time)');
+            $sth->bindValue(':flag_id', (int) $flag['id'], PDO::PARAM_INT);
+            $sth->bindValue(':stat_day', self::statDay(), PDO::PARAM_INT);
+            $sth->bindValue(':unit_id', (string) $context['unit_id'], PDO::PARAM_STR);
+            $sth->bindValue(':event', $event, PDO::PARAM_STR);
+            $sth->bindValue(':variant', $result['variant'], PDO::PARAM_STR);
+            $sth->bindValue(':is_user', empty($context['userid']) ? 0 : 1, PDO::PARAM_INT);
+            $sth->bindValue(':add_time', time(), PDO::PARAM_INT);
+            $sth->execute();
+        } catch (Throwable $e) {
+            trigger_error('FeatureFlag: ' . $e->getMessage(), E_USER_WARNING);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Ngày thống kê dạng YYYYMMDD theo múi giờ của site
+     *
+     * @param int|null $time
+     * @return int
+     */
+    public static function statDay(?int $time = null): int
+    {
+        return (int) date('Ymd', $time ?? time());
+    }
+
+    /**
+     * Ghi nhận người truy cập đã thấy biến thể (mỗi người một lần mỗi ngày cho mỗi flag)
+     *
+     * @param int   $flagId
+     * @param array $result
+     * @param array $context
+     */
+    private function trackExposure(int $flagId, array $result, array $context): void
+    {
+        if (!$this->tracking or empty($context['unit_id']) or in_array($result['reason'], self::UNTRACKED_REASONS, true)) {
+            return;
+        }
+        $day = self::statDay();
+        $key = $flagId . ':' . $day . ':' . $context['unit_id'];
+        if (isset($this->tracked[$key])) {
+            return;
+        }
+        $this->tracked[$key] = true;
+
+        try {
+            // ON DUPLICATE cập nhật biến thể khi phân bổ đổi trong ngày, nhưng vẫn chỉ một dòng mỗi người mỗi ngày
+            $sth = $this->db->prepare('INSERT INTO ' . $this->table('exposures') . ' (flag_id, stat_day, unit_id, variant, is_user, add_time) VALUES (:flag_id, :stat_day, :unit_id, :variant, :is_user, :add_time) ON DUPLICATE KEY UPDATE variant = VALUES(variant)');
+            $sth->bindValue(':flag_id', $flagId, PDO::PARAM_INT);
+            $sth->bindValue(':stat_day', $day, PDO::PARAM_INT);
+            $sth->bindValue(':unit_id', (string) $context['unit_id'], PDO::PARAM_STR);
+            $sth->bindValue(':variant', $result['variant'], PDO::PARAM_STR);
+            $sth->bindValue(':is_user', empty($context['userid']) ? 0 : 1, PDO::PARAM_INT);
+            $sth->bindValue(':add_time', time(), PDO::PARAM_INT);
+            $sth->execute();
+
+            // Thỉnh thoảng dọn dữ liệu cũ
+            if (random_int(1, 1000) === 1) {
+                $old = self::statDay(time() - self::STATS_KEEP_DAYS * 86400);
+                $this->db->query('DELETE FROM ' . $this->table('exposures') . ' WHERE stat_day < ' . $old);
+                $this->db->query('DELETE FROM ' . $this->table('events') . ' WHERE stat_day < ' . $old);
+            }
+        } catch (Throwable $e) {
+            trigger_error('FeatureFlag: ' . $e->getMessage(), E_USER_WARNING);
+        }
     }
 
     /**

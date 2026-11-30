@@ -4939,3 +4939,17 @@ function nv_feature_payload($flag_key, $default = null)
 {
     return \NukeViet\FeatureFlag\FeatureFlag::getInstance()->payload((string) $flag_key, $default);
 }
+
+/**
+ * Ghi nhận sự kiện chuyển đổi của người truy cập hiện tại cho một feature flag,
+ * ví dụ nv_feature_track('site_ui', 'dang_ky') khi người dùng bấm đăng ký.
+ * Trang quản trị dùng số liệu này để so sánh tỉ lệ giữa các biến thể.
+ *
+ * @param string $flag_key
+ * @param string $event
+ * @return bool
+ */
+function nv_feature_track($flag_key, $event)
+{
+    return \NukeViet\FeatureFlag\FeatureFlag::getInstance()->track((string) $flag_key, (string) $event);
+}

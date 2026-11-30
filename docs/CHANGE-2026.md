@@ -77,10 +77,34 @@ CREATE TABLE nv5_feature_flags_audit (
   KEY add_time (add_time)
 ) ENGINE=InnoDB COMMENT 'Lịch sử thay đổi feature flag';
 
+CREATE TABLE nv5_feature_flags_exposures (
+  flag_id int(11) unsigned NOT NULL,
+  stat_day int(8) unsigned NOT NULL COMMENT 'Ngày dạng YYYYMMDD',
+  unit_id varchar(40) NOT NULL COMMENT 'u + userid với thành viên, g + cookie với khách',
+  variant varchar(50) NOT NULL,
+  is_user tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '1: thành viên, 0: khách',
+  add_time int(11) unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (flag_id, stat_day, unit_id),
+  KEY flag_variant (flag_id, stat_day, variant)
+) ENGINE=InnoDB COMMENT 'Số người thấy từng biến thể feature flag theo ngày';
+
+CREATE TABLE nv5_feature_flags_events (
+  flag_id int(11) unsigned NOT NULL,
+  stat_day int(8) unsigned NOT NULL COMMENT 'Ngày dạng YYYYMMDD',
+  unit_id varchar(40) NOT NULL,
+  event varchar(50) NOT NULL,
+  variant varchar(50) NOT NULL,
+  is_user tinyint(1) unsigned NOT NULL DEFAULT '0',
+  add_time int(11) unsigned NOT NULL DEFAULT '0',
+  PRIMARY KEY (flag_id, stat_day, unit_id, event),
+  KEY flag_event (flag_id, event, stat_day)
+) ENGINE=InnoDB COMMENT 'Sự kiện chuyển đổi theo biến thể feature flag';
+
 INSERT INTO nv5_config (lang, module, config_name, config_value) VALUES
 ('sys', 'global', 'featureflags_disable_all', '0'),
 ('sys', 'global', 'featureflags_cache_ttl', '0'),
-('sys', 'global', 'featureflags_theme_flag', '');
+('sys', 'global', 'featureflags_theme_flag', ''),
+('sys', 'global', 'featureflags_tracking', '1');
 ```
 
 ## 10/10/2026 Xóa giao diện admin_default và default cũ
