@@ -1,0 +1,32 @@
+/* Giao diện demo HUST: tông đỏ Bách khoa. Không dùng logo chính thức của trường. */
+:root{--hust-red:#a6192e;--hust-red-dark:#7d1222;--hust-red-soft:#fbeef0;--bs-primary:#a6192e;--bs-primary-rgb:166,25,46;--bs-link-color:#a6192e;--bs-link-color-rgb:166,25,46;--bs-link-hover-color:#7d1222}
+[data-bs-theme=dark]{--hust-red-soft:#2a1418;--bs-link-color:#e86a7c;--bs-link-color-rgb:232,106,124}
+.topbar{background:var(--hust-red-dark);color:#fff}
+.topbar a,.topbar .search-icon{color:#fff}
+.logo-banner{background:#fff;border-bottom:3px solid var(--hust-red)}
+[data-bs-theme=dark] .logo-banner{background:var(--bs-body-bg)}
+.site-nav{background:var(--hust-red)}
+.site-nav a{color:#fff}
+.hust-brand{display:inline-flex;align-items:center;gap:.75rem;text-decoration:none}
+.hust-mark{display:inline-flex;align-items:center;justify-content:center;width:56px;height:56px;border-radius:8px;background:var(--hust-red);color:#fff;font-weight:700;font-size:1.35rem;letter-spacing:.02em;flex-shrink:0}
+.hust-name{display:flex;flex-direction:column;line-height:1.2;text-align:start}
+.hust-name-vi{color:var(--hust-red);font-weight:700;font-size:1.35rem;text-transform:uppercase}
+.hust-name-en{color:var(--bs-secondary-color);font-size:.9rem}
+.hust-brand-sm .hust-mark{width:40px;height:40px;font-size:1rem}
+.hust-brand-sm .hust-name-vi{font-size:1rem}
+.hust-hero{background:linear-gradient(135deg,var(--hust-red) 0%,var(--hust-red-dark) 100%);color:#fff}
+.hust-kicker{text-transform:uppercase;letter-spacing:.08em;font-size:.85rem;opacity:.85}
+.hust-hero-title{font-size:2rem;font-weight:700;margin-bottom:.75rem}
+.hust-hero-lead{font-size:1.1rem;opacity:.92;max-width:40rem}
+.hust-stat{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:1rem;height:100%}
+.hust-stat strong{display:block;font-size:1.6rem;line-height:1.1}
+.hust-stat span{font-size:.9rem;opacity:.9}
+.hust-h3{font-size:1.3rem;font-weight:700;color:var(--hust-red);border-left:4px solid var(--hust-red);padding-left:.6rem;margin-bottom:1rem}
+.hust-list li{margin-bottom:.5rem}
+.hust-table thead th{background:var(--hust-red-soft);color:var(--hust-red)}
+.hust-section-alt{background:var(--hust-red-soft)}
+.hust-unit{background:var(--bs-body-bg);border:1px solid var(--bs-border-color);border-left:4px solid var(--hust-red);border-radius:6px;padding:.75rem 1rem;height:100%;font-weight:500}
+.site-footer .footer-bar{background:var(--hust-red-dark);color:#fff}
+.site-footer .footer-bar a{color:#fff}
+.hust-footer-note{font-size:.9rem}
+@media (max-width:991.98px){.hust-hero-title{font-size:1.5rem}}

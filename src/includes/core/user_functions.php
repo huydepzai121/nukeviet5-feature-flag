@@ -1139,10 +1139,23 @@ function set_theme_configs(&$global_config, &$is_mobile, $module_info)
             $_theme = (!empty($module_info['theme'])) ? $module_info['theme'] : $global_config['site_theme'];
             $_u_theme = $nv_Request->get_title('nv_u_theme_' . NV_LANG_DATA, 'cookie', '');
 
+            // Giao diện do feature flag chọn: payload của biến thể dạng {"theme": "ten_giao_dien"}
+            $_ff_theme = '';
+            if (!empty($global_config['featureflags_theme_flag']) and function_exists('nv_feature_payload')) {
+                $_ff_payload = nv_feature_payload($global_config['featureflags_theme_flag']);
+                if (is_array($_ff_payload) and !empty($_ff_payload['theme']) and is_string($_ff_payload['theme']) and preg_match('/^[a-zA-Z0-9\_\-]+$/', $_ff_payload['theme']) and theme_file_exists($_ff_payload['theme'] . '/theme.php')) {
+                    $_ff_theme = $_ff_payload['theme'];
+                }
+            }
+
             if (in_array($_u_theme, $global_config['array_user_allowed_theme'], true) and theme_file_exists($_u_theme . '/theme.php')) {
                 // Giao diện do người dùng chọn
                 $global_config['module_theme'] = $_u_theme;
                 $global_config['site_theme'] = $_u_theme;
+            } elseif ($_ff_theme !== '') {
+                // Giao diện do feature flag chọn cho người truy cập này
+                $global_config['module_theme'] = $_ff_theme;
+                $global_config['site_theme'] = $_ff_theme;
             } elseif (!empty($_theme) and theme_file_exists($_theme . '/theme.php')) {
                 $global_config['module_theme'] = $_theme;
             } elseif (theme_file_exists('default/theme.php')) {

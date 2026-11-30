@@ -29,6 +29,7 @@ $submenu['smtp'] = $nv_Lang->getModule('smtp_config');
 
 if ($site_fulladmin) {
     $submenu['security'] = $nv_Lang->getModule('security');
+    $submenu['featureflags'] = $nv_Lang->getModule('featureflags');
 }
 
 if (defined('NV_IS_GODADMIN')) {

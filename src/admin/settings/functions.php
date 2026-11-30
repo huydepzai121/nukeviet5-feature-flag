@@ -17,6 +17,7 @@ $allow_func = ['main', 'language', 'smtp'];
 if ($site_fulladmin) {
     $allow_func[] = 'system';
     $allow_func[] = 'security';
+    $allow_func[] = 'featureflags';
 }
 if (defined('NV_IS_GODADMIN')) {
     $allow_func[] = 'ftp';
