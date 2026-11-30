@@ -4905,3 +4905,37 @@ function nv_theme_viewpdf(string $file_url): string
     include NV_ROOTDIR . '/' . NV_ASSETS_DIR . '/js/pdf.js/web/viewer.php';
     return (string) ob_get_clean();
 }
+
+/**
+ * Kiểm tra feature flag có đang bật với người truy cập hiện tại không
+ *
+ * @param string $flag_key
+ * @return bool
+ */
+function nv_feature_enabled($flag_key)
+{
+    return \NukeViet\FeatureFlag\FeatureFlag::getInstance()->isEnabled((string) $flag_key);
+}
+
+/**
+ * Lấy biến thể của feature flag với người truy cập hiện tại, chuỗi rỗng nếu flag không tồn tại
+ *
+ * @param string $flag_key
+ * @return string
+ */
+function nv_feature_variant($flag_key)
+{
+    return \NukeViet\FeatureFlag\FeatureFlag::getInstance()->variant((string) $flag_key);
+}
+
+/**
+ * Lấy dữ liệu kèm theo biến thể của feature flag
+ *
+ * @param string $flag_key
+ * @param mixed  $default
+ * @return mixed
+ */
+function nv_feature_payload($flag_key, $default = null)
+{
+    return \NukeViet\FeatureFlag\FeatureFlag::getInstance()->payload((string) $flag_key, $default);
+}
